@@ -16,7 +16,7 @@
   let coin='bitcoin', timeframe='5m', side='long', generation=0, chartRequest=0;
   let socket=null, reconnectTimer=null, reconnectDelay=1000, lastReceipt=0, transport='connecting';
   let quote=null, bars=[], closed=null, forming=null, formingReceipt=0, chart=null, candles=null, ema=null, upper=null, lower=null, markerAPI=null;
-  let lines=[], lineMode=false, pending=new Map(), chartCoin=null, chartTF=null, firstChart=true;
+  let lines=[], lineMode=null, anchor=null, draft=null, pending=new Map(), chartCoin=null, chartTF=null, firstChart=true;
   const fmt = n => Number(n).toLocaleString('en-US',{minimumFractionDigits:preferences.decimals,maximumFractionDigits:preferences.decimals});
   const time = seconds => new Date(seconds*1000).toLocaleString();
   const node = (tag, text, cls) => {const n=document.createElement(tag); if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
@@ -95,7 +95,20 @@
     const style={color:'#58616e',lineWidth:1,lastValueVisible:false,priceLineVisible:false};
     upper=chart.addSeries(L.LineSeries,style);lower=chart.addSeries(L.LineSeries,style);
     markerAPI=L.createSeriesMarkers(candles,[]);
-    chart.subscribeClick(param=>{if(!lineMode||!param.point||!bars.length)return;const price=candles.coordinateToPrice(param.point.y);if(price!==null)lines.push(candles.createPriceLine({price,color:'#fbbf24',lineWidth:1,lineStyle:2,axisLabelVisible:true,title:'Price level'}));});
+    chart.subscribeClick(param=>{
+      if(!lineMode||!param.point||!bars.length)return;
+      const price=candles.coordinateToPrice(param.point.y);
+      if(price===null||lines.length>=100)return;
+      if(lineMode==='price'){
+        lines.push({kind:'price',handle:candles.createPriceLine({price,color:'#fbbf24',lineWidth:1,lineStyle:2,axisLabelVisible:true,title:'Price level'})});
+        setDrawing(null);return;
+      }
+      if(typeof param.time!=='number')return;
+      const point={time:param.time,value:price};
+      if(!anchor){anchor=point;draft=chart.addSeries(L.LineSeries,{color:'#fbbf24',lineWidth:2,priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false,autoscaleInfoProvider:()=>null});draft.setData([point]);$('drawing-status').textContent='Click a second candle to finish. Escape cancels.';}
+      else if(point.time!==anchor.time){draft.setData([anchor,point].sort((a,b)=>a.time-b.time));lines.push({kind:'trend',handle:draft});draft=null;anchor=null;setDrawing(null);}
+    });
+
   }
   function chartIndicators() {
     if(!chart||!bars.length)return;
@@ -125,7 +138,7 @@
       if(req!==chartRequest||tf!==timeframe||id!==coin)return;
       if(!Array.isArray(data.candles)||!data.candles.length)throw Error('No candles available');
       const range=firstChart?null:chart.timeScale().getVisibleLogicalRange();
-      bars=data.candles.map(b=>({...b}));chartCoin=id;chartTF=tf;
+      bars=data.candles.slice(-1000).map(b=>({...b}));chartCoin=id;chartTF=tf;
       candles.setData(bars.map(({time,open,high,low,close})=>({time,open,high,low,close})));
       chartIndicators();markers();
       if(firstChart)chart.timeScale().setVisibleLogicalRange({from:Math.max(0,bars.length-90),to:bars.length+5});else if(range)chart.timeScale().setVisibleLogicalRange(range);
@@ -181,6 +194,7 @@
     if(b.time===last.time){b.high=Math.max(b.high,last.high);b.low=Math.min(b.low,last.low);}
     const next={...b,observed_at:forming.evaluated_at};
     if(last.time===b.time)bars[bars.length-1]=next;else bars.push(next);
+    if(bars.length>1000){bars=bars.slice(-1000);candles.setData(bars.map(({time,open,high,low,close})=>({time,open,high,low,close})));}
     candles.update({...b});
     for(const [series,key] of [[ema,'ema200'],[upper,'bb_upper'],[lower,'bb_lower']])series.update({time:b.time,value:forming[key]});
     if(quote)updateLiveBar(quote);markers();
@@ -198,14 +212,36 @@
       $('news-list').replaceChildren(...items);$('news-status').textContent=items.length+' '+names[coin]+' headlines · CoinDesk · fetched '+new Date(data.fetched_at_utc).toLocaleTimeString()+(data.stale?' · cached feed; upstream unavailable':'');
     }catch(e){if(e.name!=='AbortError'&&epoch===generation)$('news-status').textContent='News unavailable: '+e.message;}
   }
-  function plainLinkedText(text) {
-    const fragment=document.createDocumentFragment();const re=/https?:\/\/[^\s<>"\)\]]+/g;let start=0;
-    for(const m of text.matchAll(re)){fragment.append(document.createTextNode(text.slice(start,m.index)));const link=node('a',m[0]);link.href=safeURL(m[0]);link.target='_blank';link.rel='noopener noreferrer';fragment.append(link);start=m.index+m[0].length;}
+  function inlineBrief(text) {
+    const fragment=document.createDocumentFragment();
+    const pattern=/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|\*\*([^*]+)\*\*/g;let start=0;
+    for(const m of text.matchAll(pattern)){
+      fragment.append(document.createTextNode(text.slice(start,m.index)));
+      if(m[1]){const link=node('a',m[1]);link.href=safeURL(m[2]);link.target='_blank';link.rel='noopener noreferrer';fragment.append(link);}
+      else fragment.append(node('strong',m[3]));
+      start=m.index+m[0].length;
+    }
     fragment.append(document.createTextNode(text.slice(start)));return fragment;
+  }
+  function renderBrief(text) {
+    const host=$('brief'), expanded=host.querySelector('details')?.open||false;
+    const blocks=String(text).split(/\n\s*\n/).map(t=>t.trim()).filter(Boolean);
+    const content=blocks.filter(t=>!/^\*\*[^*]+\*\*$/.test(t)&&!/^#{1,6}\s/.test(t));
+    const excerpt=(content[0]||'No summary available.').replace(/\*\*/g,'').replace(/\[([^\]]+)\]\([^)]+\)/g,'$1');
+    const summary=node('p',excerpt.length>500?excerpt.slice(0,497)+'…':excerpt,'brief-lead');
+    const details=node('details');details.open=expanded;details.append(node('summary','Read full research brief'));
+    for(const block of blocks){
+      for(const line of block.split('\n')){
+        const t=line.trim();if(!t)continue;
+        const isHeading=/^#{1,6}\s/.test(t)||/^\*\*[^*]+\*\*$/.test(t);
+        const p=node(isHeading?'h3':'p');p.append(inlineBrief(t.replace(/^#{1,6}\s/, '').replace(/^[*\-]\s+/, '• ')));details.append(p);
+      }
+    }
+    host.replaceChildren(summary,details);
   }
   async function loadBrief(epoch=generation) {
     try{
-      const data=await get('/coins/'+coin+'/analysis','brief',epoch);$('brief').replaceChildren(plainLinkedText(data.analysis));
+      const data=await get('/coins/'+coin+'/analysis','brief',epoch);renderBrief(data.analysis);
       const m=String(data.report).match(/_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})/);
       const date=m?new Date(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z`).toLocaleString():'Generation time unavailable';
       $('brief-status').textContent='Saved '+names[coin]+' brief · generated '+date+' · its observations may be older than the live quote.';
@@ -213,7 +249,7 @@
   }
   function clearChart() {
     bars=[];chartCoin=null;chartTF=null;firstChart=true;
-    if(candles){candles.setData([]);ema.setData([]);upper.setData([]);lower.setData([]);markerAPI.setMarkers([]);lines.forEach(l=>candles.removePriceLine(l));lines=[];}
+    if(candles){candles.setData([]);ema.setData([]);upper.setData([]);lower.setData([]);markerAPI.setMarkers([]);clearDrawings();}
   }
   function switchCoin(id) {
     if(id===coin&&generation)return;
@@ -230,8 +266,18 @@
   document.querySelectorAll('[data-side]').forEach(n=>n.addEventListener('click',()=>{side=n.dataset.side;document.querySelectorAll('[data-side]').forEach(b=>b.setAttribute('aria-pressed',b===n));renderChecklists();}));
   document.querySelectorAll('[data-tf]').forEach(n=>n.addEventListener('click',()=>{if(timeframe===n.dataset.tf)return;timeframe=n.dataset.tf;chartRequest++;clearChart();document.querySelectorAll('[data-tf]').forEach(b=>b.setAttribute('aria-pressed',b===n));loadCandles();}));
   $('fit-chart').onclick=()=>chart?.timeScale().fitContent();$('latest-chart').onclick=()=>chart?.timeScale().scrollToRealTime();
-  $('line-tool').onclick=()=>{lineMode=!lineMode;$('line-tool').setAttribute('aria-pressed',lineMode);$('line-tool').textContent=lineMode?'Click chart to place line':'Add price line';};
-  $('clear-lines').onclick=()=>{lines.forEach(l=>candles.removePriceLine(l));lines=[];};
+  function removeDrawing(line){if(line.kind==='price')candles.removePriceLine(line.handle);else chart.removeSeries(line.handle);}
+  function setDrawing(mode){
+    if(draft){chart.removeSeries(draft);draft=null;}anchor=null;lineMode=mode;
+    $('line-tool').setAttribute('aria-pressed',mode==='price');$('trend-tool').setAttribute('aria-pressed',mode==='trend');
+    $('drawing-status').textContent=mode==='trend'?'Click the first candle, then the second. Escape cancels.':mode==='price'?'Click a price to add a horizontal level.':'Scroll to zoom; drag to pan. Drawings stay until you change coin/timeframe or reload.';
+  }
+  function clearDrawings(){setDrawing(null);lines.forEach(removeDrawing);lines=[];}
+  $('line-tool').onclick=()=>setDrawing(lineMode==='price'?null:'price');
+  $('trend-tool').onclick=()=>setDrawing(lineMode==='trend'?null:'trend');
+  $('undo-line').onclick=()=>{if(draft)setDrawing(null);else if(lines.length)removeDrawing(lines.pop());};
+  $('clear-lines').onclick=clearDrawings;
+  window.addEventListener('keydown',event=>{if(event.key==='Escape')setDrawing(null);});
   $('show-ema').onchange=$('show-bands').onchange=chartIndicators;
   $('refresh-news').onclick=()=>loadNews();$('refresh-brief').onclick=()=>loadBrief();$('refresh-strategy').onclick=()=>loadStrategy();
   $('decimals').value=String(preferences.decimals);$('auto-news').checked=preferences.autoNews;
