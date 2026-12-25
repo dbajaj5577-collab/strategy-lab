@@ -16,6 +16,7 @@
   let coin='bitcoin', timeframe='5m', side='long', generation=0, chartRequest=0;
   let socket=null, reconnectTimer=null, reconnectDelay=1000, lastReceipt=0, transport='connecting';
   let quote=null, bars=[], closed=null, forming=null, formingReceipt=0, chart=null, candles=null, ema=null, upper=null, lower=null, markerAPI=null;
+  let activePlans=[], tradeLines=[];
   let lines=[], lineMode=null, anchor=null, draft=null, pending=new Map(), chartCoin=null, chartTF=null, firstChart=true;
   const fmt = n => Number(n).toLocaleString('en-US',{minimumFractionDigits:preferences.decimals,maximumFractionDigits:preferences.decimals});
   const time = seconds => new Date(seconds*1000).toLocaleString();
@@ -90,7 +91,7 @@
     if(!window.LightweightCharts){$('chart-status').textContent='Chart library unavailable. Reload or check the local UI assets.';return;}
     const L=window.LightweightCharts;
     chart=L.createChart($('chart'),{autoSize:true,layout:{background:{type:'solid',color:'#16191d'},textColor:'#a9b0ba',fontFamily:'Inter, system-ui'},grid:{vertLines:{color:'#20252c'},horzLines:{color:'#252a31'}},timeScale:{timeVisible:true,secondsVisible:false,rightOffset:6},rightPriceScale:{borderColor:'#2a2f37'},crosshair:{mode:0},handleScroll:true,handleScale:true});
-    candles=chart.addSeries(L.CandlestickSeries,{upColor:'#2dd4bf',downColor:'#f87171',wickUpColor:'#2dd4bf',wickDownColor:'#f87171',borderVisible:false});
+    candles=chart.addSeries(L.CandlestickSeries,{upColor:'#2dd4bf',downColor:'#f87171',wickUpColor:'#2dd4bf',wickDownColor:'#f87171',borderVisible:false,autoscaleInfoProvider:tradeScale});
     ema=chart.addSeries(L.LineSeries,{color:'#7dd3fc',lineWidth:2,lastValueVisible:false,priceLineVisible:false});
     const style={color:'#58616e',lineWidth:1,lastValueVisible:false,priceLineVisible:false};
     upper=chart.addSeries(L.LineSeries,style);lower=chart.addSeries(L.LineSeries,style);
@@ -110,6 +111,29 @@
     });
 
   }
+  function selectedTrade(){return activePlans.find(p=>p.coin===coin);}
+  function tradeScale(original){
+    const info=original(),p=selectedTrade();
+    if(!info?.priceRange||!p||!$('show-trade-levels').checked)return info;
+    return {...info,priceRange:{minValue:Math.min(info.priceRange.minValue,p.entry,p.stop,p.target),maxValue:Math.max(info.priceRange.maxValue,p.entry,p.stop,p.target)}};
+  }
+  function renderTradeLevels(){
+    if(!candles)return;
+    tradeLines.forEach(line=>candles.removePriceLine(line));tradeLines=[];
+    const p=selectedTrade(),visible=$('show-trade-levels').checked;
+    if(p&&visible){
+      for(const [key,title,color,lineStyle] of [['entry','Entry','#7dd3fc',0],['stop','Stop loss','#f87171',2],['target','Target','#2dd4bf',2]]){
+        tradeLines.push(candles.createPriceLine({price:p[key],color,lineWidth:2,lineStyle,axisLabelVisible:true,title}));
+      }
+    }
+    candles.applyOptions({autoscaleInfoProvider:tradeScale});
+    if(p&&visible)candles.priceScale().applyOptions({autoScale:true});
+    $('trade-lines-status').textContent=p?(visible?'Active ':'Hidden ')+(p.mode==='paper'?'paper':'manual external')+' '+p.direction+' plan · Entry $'+fmt(p.entry)+' · Stop $'+fmt(p.stop)+' · Target $'+fmt(p.target)+' · price levels do not execute orders.':'No active '+names[coin]+' trade. Save a plan in Trade Journal to show entry, stop and target.';
+  }
+  window.addEventListener('trade-records-changed',event=>{
+    activePlans=(Array.isArray(event.detail)?event.detail:[]).filter(p=>p&&['bitcoin','ethereum'].includes(p.coin)&&['long','short'].includes(p.direction)&&['paper','manual'].includes(p.mode)&&['entry','stop','target'].every(k=>Number.isFinite(p[k])&&p[k]>0));
+    renderTradeLevels();
+  });
   function chartIndicators() {
     if(!chart||!bars.length)return;
     let value=bars[0].close;const ev=[],up=[],lo=[];
@@ -249,7 +273,7 @@
   }
   function clearChart() {
     bars=[];chartCoin=null;chartTF=null;firstChart=true;
-    if(candles){candles.setData([]);ema.setData([]);upper.setData([]);lower.setData([]);markerAPI.setMarkers([]);clearDrawings();}
+    if(candles){candles.setData([]);ema.setData([]);upper.setData([]);lower.setData([]);markerAPI.setMarkers([]);clearDrawings();renderTradeLevels();}
   }
   function switchCoin(id) {
     if(id===coin&&generation)return;
@@ -278,6 +302,7 @@
   $('undo-line').onclick=()=>{if(draft)setDrawing(null);else if(lines.length)removeDrawing(lines.pop());};
   $('clear-lines').onclick=clearDrawings;
   window.addEventListener('keydown',event=>{if(event.key==='Escape')setDrawing(null);});
+  $('show-trade-levels').onchange=renderTradeLevels;
   $('show-ema').onchange=$('show-bands').onchange=chartIndicators;
   $('refresh-news').onclick=()=>loadNews();$('refresh-brief').onclick=()=>loadBrief();$('refresh-strategy').onclick=()=>loadStrategy();
   $('decimals').value=String(preferences.decimals);$('auto-news').checked=preferences.autoNews;

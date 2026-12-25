@@ -100,6 +100,7 @@
   }
   function render(){
     const active=records.filter(r=>r.status==='active'),closed=records.filter(r=>r.status==='closed').reverse();
+    window.dispatchEvent(new CustomEvent('trade-records-changed',{detail:active.map(r=>({id:r.id,coin:r.plan.coin,direction:r.plan.direction,mode:r.mode,entry:r.plan.entry,stop:r.plan.stop,target:r.plan.target}))}));
     $('active-trades').replaceChildren(...(active.length?active.map(card):[make('p','No active records. Calculate a plan, then choose Track this plan.','muted')]));
     $('closed-trades').replaceChildren(...(closed.length?closed.slice(0,50).map(card):[make('p','No closed records yet.','muted')]));
     if(closed.length>50)$('closed-trades').append(make('p','Showing the latest 50. Download the journal for all records.','muted'));
