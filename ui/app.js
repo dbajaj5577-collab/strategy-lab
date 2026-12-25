@@ -58,7 +58,7 @@
   function acceptQuote(q,kind,epoch) {
     if(epoch!==generation||q.id!==coin||!Number.isFinite(q.price_usd)||!Number.isFinite(q.last_updated_at)||q.price_usd<=0)return;
     if(quote&&q.last_updated_at<quote.last_updated_at)return;
-    quote=q;transport=kind;
+    quote=q;transport=kind;window.dispatchEvent(new CustomEvent('market-quote',{detail:q}));
     $('quote').textContent='$'+fmt(q.price_usd);
     const daily=q.change_24h_percent;
     $('change').textContent=Number.isFinite(daily)?(daily>=0?'+':'')+daily.toFixed(2)+'% · 24h':'24h unavailable';
@@ -253,7 +253,7 @@
   }
   function switchCoin(id) {
     if(id===coin&&generation)return;
-    coin=id;generation++;chartRequest++;closed=forming=quote=null;formingReceipt=0;transport='connecting';lastReceipt=0;
+    coin=id;window.dispatchEvent(new CustomEvent('selected-coin',{detail:id}));generation++;chartRequest++;closed=forming=quote=null;formingReceipt=0;transport='connecting';lastReceipt=0;
     for(const controller of pending.values())controller.abort();pending.clear();
     clearTimeout(reconnectTimer);if(socket){const old=socket;socket=null;old.onclose=null;old.close();}
     clearChart();$('quote').textContent='—';$('change').textContent='24h —';$('exchange-time').textContent='Waiting';$('news-list').replaceChildren();$('brief').replaceChildren();
