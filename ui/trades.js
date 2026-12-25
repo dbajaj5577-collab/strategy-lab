@@ -15,21 +15,21 @@
       &&(p.direction==='long'?p.stop<p.entry&&p.target>p.entry:p.stop>p.entry&&p.target<p.entry)
       &&typeof p.timeframe==='string'&&typeof p.strategy_version==='string'&&p.strategy_version.length<80;
   }
-  try{
-    originalRaw=localStorage.getItem(KEY);
-    if(originalRaw){
-      const value=JSON.parse(originalRaw);
-      if(value.version!==1||!Array.isArray(value.records)||value.records.length>500)throw Error('Invalid journal format.');
-      const ids=new Set(),activeCoins=new Set();
-      for(const r of value.records){
-        if(!r||typeof r.id!=='string'||ids.has(r.id)||!validPlan(r.plan)||!['paper','manual'].includes(r.mode)||!['active','closed'].includes(r.status)||!Number.isFinite(Date.parse(r.opened_at)))throw Error('Invalid trade record.');
-        ids.add(r.id);
-        if(r.status==='active'){if(activeCoins.has(r.plan.coin))throw Error('Duplicate active trade.');activeCoins.add(r.plan.coin);}
-        else if(!Number.isFinite(r.exit)||r.exit<=0||!Number.isFinite(Date.parse(r.closed_at)))throw Error('Invalid close record.');
-      }
-      records=value.records;
+  function readJournal(raw){
+    if(!raw)return [];
+    const value=JSON.parse(raw);
+    if(value.version!==1||!Array.isArray(value.records)||value.records.length>500)throw Error('Invalid journal format.');
+    const ids=new Set(),activeCoins=new Set();
+    for(const r of value.records){
+      if(!r||typeof r.id!=='string'||ids.has(r.id)||!validPlan(r.plan)||!['paper','manual'].includes(r.mode)||!['active','closed'].includes(r.status)||!Number.isFinite(Date.parse(r.opened_at)))throw Error('Invalid trade record.');
+      ids.add(r.id);
+      if(r.status==='active'){if(activeCoins.has(r.plan.coin))throw Error('Duplicate active trade.');activeCoins.add(r.plan.coin);}
+      else if(!Number.isFinite(r.exit)||r.exit<=0||!Number.isFinite(Date.parse(r.closed_at)))throw Error('Invalid close record.');
     }
-  }catch{storageError='Journal storage is unavailable or unreadable. Tracking is disabled to protect existing records. You can still calculate plans; download the journal for recovery.';}
+    return value.records;
+  }
+  try{originalRaw=localStorage.getItem(KEY);records=readJournal(originalRaw);}
+  catch{storageError='Journal storage is unavailable or unreadable. Tracking is disabled to protect existing records. You can still calculate plans; download the journal for recovery.';}
   function persist(next){
     if(storageError)return false;
     try{if(localStorage.getItem(KEY)!==originalRaw){storageError='Journal changed in another tab. Reload before editing to avoid overwriting records.';$('trade-storage-status').textContent=storageError;$('track-plan').disabled=true;return false;}const raw=JSON.stringify({version:1,records:next});localStorage.setItem(KEY,raw);records=next;originalRaw=raw;return true;}
@@ -110,6 +110,18 @@
     $('trade-storage-status').textContent=storageError||(records.length>=500?'Journal limit reached. Download records before adding more.':records.length+' records saved in this browser.');updateMarks();
   }
   $('export-trades').onclick=()=>{const blob=new Blob([originalRaw||JSON.stringify({version:1,records},null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=make('a');a.href=url;a.download='strategy-lab-journal-'+new Date().toISOString().slice(0,10)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+  window.addEventListener('storage',event=>{
+    if(event.key!==KEY&&event.key!==null)return;
+    try{
+      const raw=localStorage.getItem(KEY),next=readJournal(raw);
+      records=next;originalRaw=raw;storageError='';invalidate();render();
+      $('plan-status').textContent='Journal updated from another tab. Recalculate any unsaved plan before tracking.';
+    }catch{
+      storageError='Journal changed in another tab but could not be read. Reload or download it for recovery. Tracking is disabled.';
+      $('track-plan').disabled=true;$('trade-storage-status').textContent=storageError;
+      window.dispatchEvent(new CustomEvent('trade-records-changed',{detail:[]}));
+    }
+  });
   window.addEventListener('market-quote',event=>{const q=event.detail;if(Object.hasOwn(names,q.id)&&Number.isFinite(q.price_usd)&&q.price_usd>0&&Number.isFinite(q.last_updated_at)){quotes.set(q.id,q);updateMarks();}});
   window.addEventListener('selected-coin',event=>{if(!Object.hasOwn(names,event.detail))return;coin=event.detail;invalidate();$('plan-coin').textContent=names[coin];$('plan-entry').value='';$('plan-stop').value='';render();});
   $('plan-coin').textContent=names[coin];render();setInterval(updateMarks,1000);
